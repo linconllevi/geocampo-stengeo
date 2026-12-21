@@ -280,6 +280,7 @@ const App = (() => {
       </div>
       <label>Descrição / objetivo<textarea id="p-desc" style="min-height:70px">${esc(p.descricao || '')}</textarea></label>
       <label>Equipe (e-mails cadastrados, separados por vírgula)<input id="p-membros" value="${esc((p.membros || []).join(', '))}" placeholder="fulano@stengeo.com, ciclano@gmail.com"></label>
+      <label class="chk"><input type="checkbox" id="p-relauto" ${p.relatorioAuto === false ? '' : 'checked'}> Gerar relatório diário automático ao fim de cada dia de campo (PDF salvo no Drive, pasta 06 - Relatórios)</label>
       <label>Categorias de feições (uma por linha)<textarea id="p-cats" style="min-height:120px">${esc((p.categorias || []).join('\n'))}</textarea></label>
       <div class="linha-btns">
         ${id ? `<button class="btn perigo" onclick="App.excluirProjeto('${id}')">Excluir</button>` : ''}
@@ -298,6 +299,7 @@ const App = (() => {
       responsavel: $('#p-rt').value.trim(), descricao: $('#p-desc').value.trim(),
       membros: $('#p-membros').value.split(/[,;\s]+/).map(s => s.trim().toLowerCase()).filter(s => s.includes('@')),
       categorias: $('#p-cats').value.split('\n').map(s => s.trim()).filter(Boolean),
+      relatorioAuto: $('#p-relauto').checked,
       atualizadoEm: Date.now(), _sujo: 1
     });
     await DB.put('projetos', p);
@@ -854,6 +856,42 @@ ${fc.features.map(f => `<Placemark><name>${xe(f.properties.codigo)}</name><descr
     } catch (e) { toast('Organizar Drive: ' + e.message, true); }
   }
   const dadosRelatorio = () => ({ projeto, usuario, feicoes: cache.feicoes, caderneta: cache.caderneta, fotos: cache.fotos });
+  async function salvarRelatorioPDF(blob, nome, extra = {}) {
+    const grande = blob.size > 35 * 1048576;
+    await registrarArquivo(blob, nome, 'Documentos', { origem: 'relatorio', caminhoDrive: ['06 - Relatórios'], diaRelatorio: extra.dia || null, relatorioAuto: !!extra.auto, local: grande });
+    await recarregarCache();
+    if (vista === 'arquivos' || vista === 'painel') render();
+    if (grande) return 'PDF salvo apenas neste aparelho (maior que 35 MB).';
+    if (!navigator.onLine) return 'PDF salvo no aparelho. Será enviado à pasta 06 - Relatórios do Drive ao sincronizar.';
+    await sincronizarTudo(false);
+    const a = cache.arquivos.find(x => x.nome === nome && x.origem === 'relatorio');
+    return a && a.driveId ? '✔ PDF salvo na pasta 06 - Relatórios do projeto no Drive.' : 'PDF salvo; envio ao Drive pendente (sincronize).';
+  }
+
+  /* relatório diário automático: para cada dia de campo já encerrado (últimos 7 dias) sem relatório, gera e salva no Drive */
+  const diariosFeitos = new Set(); let diarioRodando = false;
+  async function relatorioDiarioAuto() {
+    if (!projeto || projeto.relatorioAuto === false || diarioRodando || !navigator.onLine || form) return;
+    const hojeStr = hoje(), lim = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10);
+    const diaDe = iso => { const d = new Date(iso); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
+    const meus = [...cache.caderneta.filter(c => c.autor === usuario.email).map(c => c.data), ...cache.feicoes.filter(f => f.autor === usuario.email).map(f => diaDe(f.criadoEm))];
+    const feitos = new Set(cache.arquivos.filter(a => a.origem === 'relatorio' && a.diaRelatorio).map(a => a.diaRelatorio));
+    const pendente = [...cache.caderneta, ...cache.feicoes, ...cache.fotos].some(x => x._sujo);
+    if (pendente) return; // espera tudo sincronizar
+    const dias = [...new Set(meus)].filter(d => d && d < hojeStr && d >= lim && !feitos.has(d) && !diariosFeitos.has(projeto.id + d)).sort();
+    if (!dias.length) return;
+    diarioRodando = true;
+    try {
+      for (const d of dias) {
+        diariosFeitos.add(projeto.id + d);
+        try {
+          const r = await Relatorio.gerarSilencioso({ ini: d, fim: d, titulo: 'Relatório Diário de Campo', mapa: true, crono: true, fichas: true, fotoscad: true, ia: true, legendas: true });
+          if (r) toast(`Relatório diário de ${new Date(d + 'T12:00').toLocaleDateString('pt-BR')} gerado e salvo no Drive.`);
+        } catch (e) { console.warn('relatório diário', e); }
+      }
+    } finally { diarioRodando = false; }
+  }
+
   async function salvarLegenda(id, legenda) {
     const f = await DB.get('fotos', id); if (!f) return;
     f.legenda = legenda; f.legendaIA = true; f.atualizadoEm = Date.now(); f._sujo = 1;
@@ -1175,6 +1213,7 @@ ${fc.features.map(f => `<Placemark><name>${xe(f.properties.codigo)}</name><descr
         await recarregarCache();
         if (!form) { render(); if (vista === 'mapa') redesenharMapa(); }
         if (manual) toast('Sincronizado ✔');
+        setTimeout(relatorioDiarioAuto, 1500);
       }
     } catch (e) { if (manual) toast('Sincronização: ' + e.message, true); console.warn(e); }
     finally { btn.classList.remove('girando'); atualizarBadge(); }
@@ -1207,7 +1246,7 @@ ${fc.features.map(f => `<Placemark><name>${xe(f.properties.codigo)}</name><descr
   return {
     esc, toast, modal, fecharModal, renderPainel, corDe, projetoAtual, ir, renderProjetos, abrirProjeto, editarProjeto, salvarProjeto, excluirProjeto,
     novaFeicao, abrirFeicao, salvarFeicao, excluirFeicao, editarGeom, verNoMapa, addAttr, filtrar, exportar, baixarExport,
-    adicionarFotos, verFoto, excluirFoto, ia, ditar, aplicarIA, renderCaderneta, abrirCaderneta, salvarCaderneta, excluirCaderneta, relatorio, organizarDrive, salvarLegendaVisor, dadosRelatorio, salvarLegenda,
+    adicionarFotos, verFoto, excluirFoto, ia, ditar, aplicarIA, renderCaderneta, abrirCaderneta, salvarCaderneta, excluirCaderneta, relatorio, organizarDrive, salvarRelatorioPDF, relatorioDiarioAuto, salvarLegendaVisor, dadosRelatorio, salvarLegenda,
     pasta, verTipo, exportarQGIS, escolherArquivos, baixarArquivo, baixarFotos, arquivoNoMapa, moverArquivo, excluirArquivo, arquivosDoProjeto,
     alterarSenha, salvarIALocal, salvarIAServidor, carregarUsuarios, admUsuario, admSenha, limparLocal, instalar, sair,
     sincronizarTudo, redesenharMapa

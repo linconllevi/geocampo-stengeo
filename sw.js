@@ -1,10 +1,10 @@
 /* Service worker: app offline + cache dos blocos do mapa */
-const VERSAO = 'geocampo-v1.4.1';
+const VERSAO = 'geocampo-v1.5.0';
 const SHELL = [
   './', 'index.html', 'config.js', 'manifest.webmanifest', 'css/app.css',
   'js/db.js', 'js/geo.js', 'js/api.js', 'js/mapa.js', 'js/gis.js', 'js/relatorio.js', 'js/app.js',
   'lib/leaflet.js', 'lib/leaflet.css', 'lib/leaflet-geoman.min.js', 'lib/leaflet-geoman.css', 'lib/proj4.js',
-  'lib/togeojson.umd.js', 'lib/jszip.min.js', 'lib/shp.min.js', 'lib/sql-wasm.js', 'lib/sql-wasm.wasm',
+  'lib/togeojson.umd.js', 'lib/jszip.min.js', 'lib/shp.min.js', 'lib/sql-wasm.js', 'lib/html2pdf.bundle.min.js', 'lib/sql-wasm.wasm',
   'lib/georaster.browser.bundle.min.js', 'lib/georaster-layer-for-leaflet.min.js',
   'lib/images/marker-icon.png', 'lib/images/marker-icon-2x.png', 'lib/images/marker-shadow.png', 'lib/images/layers.png',
   'img/logo.png', 'img/geocampo-logo.png', 'img/icone.svg', 'img/gc-icon-192.png', 'img/gc-icon-512.png', 'img/gc-maskable-192.png', 'img/gc-maskable-512.png', 'img/apple-touch-icon.png'

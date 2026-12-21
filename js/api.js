@@ -48,6 +48,7 @@ const API = (() => {
   /* ---------- Pastas no Drive (mesma regra do servidor) ---------- */
   const PASTA_TIPO = { Point: '01 - Pontos', LineString: '02 - Linhas', Polygon: '03 - Polígonos' };
   async function caminhoDrive(col, rec) {
+    if (col === 'arquivos' && rec.caminhoDrive) return rec.caminhoDrive;
     if (col === 'arquivos') return ['05 - Arquivos importados', ...(rec.grupo ? rec.grupo.split(' / ') : [rec.pasta || 'Outros'])];
     const ref = (await DB.get('feicoes', rec.refId)) || (await DB.get('caderneta', rec.refId));
     if (!ref) return ['Fotos de campo'];

@@ -28,6 +28,8 @@ const Relatorio = (() => {
       <h3>Textos automáticos</h3>
       <label class="chk"><input type="checkbox" id="r-ia" checked> Usar IA para redigir a síntese e o andamento das atividades, analisando as fotos</label>
       <label class="chk"><input type="checkbox" id="r-legendas" checked> Gerar legendas para as fotos sem legenda (${semLegenda}) e salvá-las no projeto</label>
+      <h3>Saída</h3>
+      <label class="chk"><input type="checkbox" id="r-drive" checked> Salvar o PDF automaticamente na pasta do projeto no Drive (06 - Relatórios)</label>
       <p class="mudo" style="font-size:.8rem">Sem IA, o app monta os textos a partir das anotações e registros. No relatório aberto, você pode clicar em qualquer texto para editar antes de salvar em PDF.</p>
       <div id="r-prog" class="caixa-info" hidden></div>
       <div class="linha-btns fim"><button class="btn" onclick="App.fecharModal()">Cancelar</button>
@@ -44,6 +46,19 @@ const Relatorio = (() => {
       const cv = document.createElement('canvas'); cv.width = Math.round(img.naturalWidth * k); cv.height = Math.round(img.naturalHeight * k);
       cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
       return { url: cv.toDataURL('image/jpeg', q), w: cv.width, h: cv.height };
+    } finally { URL.revokeObjectURL(u); }
+  }
+
+  // compõe a foto inteira dentro de uma moldura 4:3 (nada é cortado, todas com o mesmo tamanho)
+  async function quadro43(blob, W = 1200, H = 900) {
+    const u = URL.createObjectURL(blob);
+    try {
+      const img = await carregarImg(u);
+      const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+      const cx = cv.getContext('2d'); cx.fillStyle = '#eef2f7'; cx.fillRect(0, 0, W, H);
+      const k = Math.min(W / img.naturalWidth, H / img.naturalHeight), w = img.naturalWidth * k, h = img.naturalHeight * k;
+      cx.drawImage(img, (W - w) / 2, (H - h) / 2, w, h);
+      return { url: cv.toDataURL('image/jpeg', 0.86), w: W, h: H };
     } finally { URL.revokeObjectURL(u); }
   }
 
@@ -166,11 +181,102 @@ ${linhas.join('\n')}`;
   }
 
   /* ---------------- geração ---------------- */
-  async function gerar() {
-    const op = {
+  function lerOpcoes() {
+    return {
       ini: $v('r-ini'), fim: $v('r-fim'), titulo: $v('r-titulo') || 'Relatório de Atividades de Campo',
-      mapa: $c('r-mapa'), crono: $c('r-crono'), fichas: $c('r-fichas'), fotoscad: $c('r-fotoscad'), ia: $c('r-ia'), legendas: $c('r-legendas')
+      mapa: $c('r-mapa'), crono: $c('r-crono'), fichas: $c('r-fichas'), fotoscad: $c('r-fotoscad'), ia: $c('r-ia'), legendas: $c('r-legendas'), drive: $c('r-drive')
     };
+  }
+
+  /** Monta o HTML completo do relatório. Retorna { html, nome, iaErro } */
+  async function montar(op, P = () => {}) {
+    const T = App.dadosRelatorio();
+    const dentro = d => (!op.ini || d >= op.ini) && (!op.fim || d <= op.fim);
+    const D = {
+      projeto: T.projeto, usuario: T.usuario,
+      caderneta: T.caderneta.filter(c => dentro(c.data)).sort((a, b) => (a.data + (a.horaInicio || '')).localeCompare(b.data + (b.horaInicio || ''))),
+      feicoes: T.feicoes.filter(f => f.geometria && dentro(diaDe(f.criadoEm))).sort((a, b) => ({ Point: 0, LineString: 1, Polygon: 2 }[a.tipo] - { Point: 0, LineString: 1, Polygon: 2 }[b.tipo]) || String(a.codigo).localeCompare(String(b.codigo), 'pt', { numeric: true }))
+    };
+    const ids = new Set([...D.caderneta.map(c => c.id), ...D.feicoes.map(f => f.id)]);
+    D.fotos = T.fotos.filter(f => ids.has(f.refId));
+    const periodo = op.ini && op.fim ? (op.ini === op.fim ? dataBR(op.ini) : `${dataBR(op.ini)} a ${dataBR(op.fim)}`) : 'todo o projeto';
+    const ordemFotos = [];
+    if (op.fichas) D.feicoes.forEach(f => D.fotos.filter(x => x.refId === f.id).sort((a, b) => String(a.dataHora).localeCompare(b.dataHora)).forEach(x => ordemFotos.push({ ft: x, ref: f })));
+    if (op.fotoscad) D.caderneta.forEach(c => D.fotos.filter(x => x.refId === c.id).sort((a, b) => String(a.dataHora).localeCompare(b.dataHora)).forEach(x => ordemFotos.push({ ft: x, ref: c })));
+    const img = {}, leg = {};
+    let iaOk = op.ia || op.legendas, iaErro = '';
+    for (let i = 0; i < ordemFotos.length; i++) {
+      const { ft, ref } = ordemFotos[i];
+      P(`Preparando foto ${i + 1} de ${ordemFotos.length}…`);
+      let b = null; try { b = await API.obterBlob(ft); } catch (e) {}
+      if (b) img[ft.id] = await quadro43(b);
+      leg[ft.id] = ft.legenda || '';
+      if (!leg[ft.id] && b && op.legendas && iaOk) {
+        try { P(`IA descrevendo a foto ${i + 1} de ${ordemFotos.length}…`); leg[ft.id] = await legendaIA(ft, ref, b); await App.salvarLegenda(ft.id, leg[ft.id]); }
+        catch (e) { iaOk = false; iaErro = e.message; }
+      }
+      if (!leg[ft.id]) leg[ft.id] = ref.codigo ? `${ref.codigo}${ref.titulo ? ' – ' + ref.titulo : ''}` : `${ref.atividade}${ref.titulo ? ' – ' + ref.titulo : ''}`;
+    }
+    const num = {}; ordemFotos.forEach((o, i) => num[o.ft.id] = i + 1);
+    let textos = null;
+    if (op.ia && iaOk) {
+      try { P('IA redigindo a síntese e o andamento das atividades…'); textos = await textosIA(D, ordemFotos.map(o => ({ n: num[o.ft.id], ref: o.ref.codigo || o.ref.atividade, legenda: leg[o.ft.id] })), periodo); if (!textos.sintese) textos = null; }
+      catch (e) { iaErro = e.message; }
+    }
+    textos = textos || textosAuto(D, periodo);
+    let mapa = null;
+    if (op.mapa && D.feicoes.length) { P('Montando mapa de localização…'); try { mapa = await mapaLocalizacao(D.feicoes); } catch (e) { console.warn(e); } }
+    P('Diagramando…');
+    const logo = await (async () => { try { const b = await (await fetch('img/logo.png')).blob(); return await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.onerror = () => r(''); fr.readAsDataURL(b); }); } catch (e) { return ''; } })();
+    const sufixo = op.ini && op.fim ? (op.ini === op.fim ? op.ini : `${op.ini} a ${op.fim}`) : new Date().toISOString().slice(0, 10);
+    const nome = `${op.titulo} - ${D.projeto.nome} - ${sufixo}`.replace(/[\\/:*?"<>|]+/g, '-') + '.pdf';
+    return { html: html(D, op, { textos, mapa, img, leg, num, periodo, logo, iaErro, ordemFotos, nome }), nome, iaErro, vazio: !D.feicoes.length && !D.caderneta.length };
+  }
+
+  // injeta o gerador de PDF (html2pdf) como script embutido na janela/iframe do relatório
+  let libPDF = null;
+  async function injetarPDF(win, nome, rodape) {
+    if (!libPDF) libPDF = fetch('lib/html2pdf.bundle.min.js').then(r => { if (!r.ok) throw new Error('gerador de PDF indisponível'); return r.text(); });
+    const lib = await libPDF;
+    const doc = win.document;
+    win.APP_GEO = App;
+    const sc = doc.createElement('script');
+    sc.textContent = lib + `\n;const NOME = ${JSON.stringify(nome)}, RODAPE = ${JSON.stringify(rodape)};\n` + CODIGO_PDF;
+    doc.body.appendChild(sc);
+    if (typeof win.gerarPDF !== 'function') throw new Error('gerador de PDF não iniciou');
+  }
+  const CODIGO_PDF = `
+async function gerarPDF() {
+  document.body.classList.add('capturando');
+  try {
+    await Promise.all([...document.images].map(i => i.complete ? 0 : new Promise(r => { i.onload = i.onerror = r; })));
+    const w = html2pdf().set({
+      margin: [14, 14, 16, 14], filename: NOME, image: { type: 'jpeg', quality: 0.9 },
+      html2canvas: { scale: 2, useCORS: true, backgroundColor: '#ffffff', logging: false },
+      jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
+      pagebreak: { mode: ['css', 'legacy'], before: '.ficha', avoid: ['figure', 'tr', '.dados', '.ficha-cab', '.mapa', '.assin', '.resumo', '.capa', 'h2', 'h3', '.ident'] }
+    }).from(document.querySelector('.folha')).toPdf();
+    const pdf = await w.get('pdf');
+    const n = pdf.internal.getNumberOfPages();
+    for (let i = 1; i <= n; i++) {
+      pdf.setPage(i); pdf.setFontSize(7.5); pdf.setTextColor(91, 107, 127);
+      pdf.setDrawColor(11, 79, 156); pdf.setLineWidth(0.3); pdf.line(14, 286, 196, 286);
+      pdf.text(RODAPE, 14, 290); pdf.text('Página ' + i + ' de ' + n, 196, 290, { align: 'right' });
+    }
+    return pdf.output('blob');
+  } finally { document.body.classList.remove('capturando'); }
+}
+function status(t) { const s = document.getElementById('st'); if (s) s.textContent = t; }
+async function salvarDrive() {
+  status('Gerando PDF…');
+  try { const b = await gerarPDF(); status('Enviando para o Drive…'); const r = await (window.APP_GEO || (window.opener || window.parent).App).salvarRelatorioPDF(b, NOME); status(r); }
+  catch (e) { status('Erro: ' + e.message); }
+}
+async function baixarPDF() { status('Gerando PDF…'); const b = await gerarPDF(); const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = NOME; a.click(); status('PDF baixado.'); }
+`;
+
+  async function gerar() {
+    const op = lerOpcoes();
     const w = window.open('', '_blank');
     if (!w) return App.toast('Permita pop-ups para gerar o relatório.', true);
     w.document.write('<p style="font-family:Arial;padding:30px;color:#0b4f9c">Gerando relatório…</p>');
@@ -178,51 +284,33 @@ ${linhas.join('\n')}`;
     const prog = document.getElementById('r-prog'); prog.hidden = false;
     const P = t => { prog.textContent = t; try { w.document.body.innerHTML = `<p style="font-family:Arial;padding:30px;color:#0b4f9c">${esc(t)}</p>`; } catch (e) {} };
     try {
-      const T = App.dadosRelatorio();
-      const dentro = d => (!op.ini || d >= op.ini) && (!op.fim || d <= op.fim);
-      const D = {
-        projeto: T.projeto, usuario: T.usuario,
-        caderneta: T.caderneta.filter(c => dentro(c.data)).sort((a, b) => (a.data + (a.horaInicio || '')).localeCompare(b.data + (b.horaInicio || ''))),
-        feicoes: T.feicoes.filter(f => f.geometria && dentro(diaDe(f.criadoEm))).sort((a, b) => ({ Point: 0, LineString: 1, Polygon: 2 }[a.tipo] - { Point: 0, LineString: 1, Polygon: 2 }[b.tipo]) || String(a.codigo).localeCompare(String(b.codigo), 'pt', { numeric: true }))
-      };
-      const ids = new Set([...D.caderneta.map(c => c.id), ...D.feicoes.map(f => f.id)]);
-      D.fotos = T.fotos.filter(f => ids.has(f.refId));
-      const periodo = op.ini && op.fim ? (op.ini === op.fim ? dataBR(op.ini) : `${dataBR(op.ini)} a ${dataBR(op.fim)}`) : 'todo o projeto';
-      // fotos: ordem do relatório (fichas, depois caderneta) e numeração
-      const ordemFotos = [];
-      if (op.fichas) D.feicoes.forEach(f => D.fotos.filter(x => x.refId === f.id).sort((a, b) => String(a.dataHora).localeCompare(b.dataHora)).forEach(x => ordemFotos.push({ ft: x, ref: f })));
-      if (op.fotoscad) D.caderneta.forEach(c => D.fotos.filter(x => x.refId === c.id).sort((a, b) => String(a.dataHora).localeCompare(b.dataHora)).forEach(x => ordemFotos.push({ ft: x, ref: c })));
-      const img = {}, leg = {};
-      let iaOk = op.ia || op.legendas, iaErro = '';
-      for (let i = 0; i < ordemFotos.length; i++) {
-        const { ft, ref } = ordemFotos[i];
-        P(`Preparando foto ${i + 1} de ${ordemFotos.length}…`);
-        let b = null; try { b = await API.obterBlob(ft); } catch (e) {}
-        if (b) img[ft.id] = await blobParaDataURL(b);
-        leg[ft.id] = ft.legenda || '';
-        if (!leg[ft.id] && b && op.legendas && iaOk) {
-          try { P(`IA descrevendo a foto ${i + 1} de ${ordemFotos.length}…`); leg[ft.id] = await legendaIA(ft, ref, b); await App.salvarLegenda(ft.id, leg[ft.id]); }
-          catch (e) { iaOk = false; iaErro = e.message; }
-        }
-        if (!leg[ft.id]) leg[ft.id] = ref.codigo ? `${ref.codigo}${ref.titulo ? ' – ' + ref.titulo : ''}` : `${ref.atividade}${ref.titulo ? ' – ' + ref.titulo : ''}`;
-      }
-      const num = {}; ordemFotos.forEach((o, i) => num[o.ft.id] = i + 1);
-      let textos = null;
-      if (op.ia && iaOk) {
-        try { P('IA redigindo a síntese e o andamento das atividades…'); textos = await textosIA(D, ordemFotos.map(o => ({ n: num[o.ft.id], ref: o.ref.codigo || o.ref.atividade, legenda: leg[o.ft.id] })), periodo); if (!textos.sintese) textos = null; }
-        catch (e) { iaErro = e.message; }
-      }
-      textos = textos || textosAuto(D, periodo);
-      let mapa = null;
-      if (op.mapa && D.feicoes.length) { P('Montando mapa de localização…'); try { mapa = await mapaLocalizacao(D.feicoes); } catch (e) { console.warn(e); } }
-      P('Diagramando…');
-      const logo = await (async () => { try { const b = await (await fetch('img/logo.png')).blob(); return await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.onerror = () => r(''); fr.readAsDataURL(b); }); } catch (e) { return ''; } })();
-      w.document.open(); w.document.write(html(D, op, { textos, mapa, img, leg, num, periodo, logo, iaErro, ordemFotos })); w.document.close();
+      const r = await montar(op, P);
+      const rodape = `${App.dadosRelatorio().projeto.nome} · ${op.titulo}`;
+      w.document.open(); w.document.write(r.html); w.document.close();
       App.fecharModal();
-      if (iaErro) App.toast('IA indisponível (' + iaErro + '). Textos gerados automaticamente sem IA.', true);
+      await injetarPDF(w, r.nome, rodape);
+      if (op.drive) w.salvarDrive();
+      if (r.iaErro) App.toast('IA indisponível (' + r.iaErro + '). Textos gerados automaticamente sem IA.', true);
     } catch (e) { console.error(e); App.toast('Erro ao gerar relatório: ' + e.message, true); try { w.close(); } catch (x) {} }
     finally { if (btn) btn.disabled = false; }
   }
+
+  /** Gera e salva o relatório em segundo plano (iframe oculto), sem abrir janela */
+  async function gerarSilencioso(op) {
+    const r = await montar(op);
+    if (r.vazio) return null;
+    const rodape = `${App.dadosRelatorio().projeto.nome} · ${op.titulo}`;
+    const ifr = document.createElement('iframe');
+    ifr.style.cssText = 'position:fixed;left:-10000px;top:0;width:900px;height:1200px;border:0;';
+    document.body.appendChild(ifr);
+    try {
+      ifr.contentDocument.open(); ifr.contentDocument.write(r.html); ifr.contentDocument.close();
+      await injetarPDF(ifr.contentWindow, r.nome, rodape);
+      const blob = await ifr.contentWindow.gerarPDF();
+      return await App.salvarRelatorioPDF(blob, r.nome, { dia: op.ini === op.fim ? op.ini : null, auto: true });
+    } finally { ifr.remove(); }
+  }
+
   const $v = id => (document.getElementById(id) || {}).value;
   const $c = id => !!(document.getElementById(id) || {}).checked;
 
@@ -231,7 +319,7 @@ ${linhas.join('\n')}`;
     if (!lista.length) return '';
     return `<div class="fotos">${lista.map(ft => {
       const im = ctx.img[ft.id];
-      return `<figure><div class="quadro">${im ? `<img src="${im.url}" class="${im.w >= im.h ? 'paisagem' : 'retrato'}">` : '<span class="sem">Foto indisponível neste aparelho</span>'}</div>
+      return `<figure><div class="quadro">${im ? `<img src="${im.url}">` : '<div class="sem">Foto indisponível neste aparelho</div>'}</div>
         <figcaption><b>Foto ${ctx.num[ft.id]}</b> – <span class="ed" contenteditable="true">${esc(ctx.leg[ft.id])}</span><br><small>${new Date(ft.dataHora).toLocaleString('pt-BR')}${ft.lat != null ? ' · ' + Geo.fmtCoordTxt(ft.lat, ft.lon).split(' | ')[1] : ''}</small></figcaption></figure>`;
     }).join('')}</div>`;
   }
@@ -280,6 +368,9 @@ body { font-family: Arial, Helvetica, sans-serif; color: #1b2735; margin: 0; fon
 .folha { background: #fff; max-width: 210mm; margin: 0 auto; padding: 0 0 10mm; }
 @media screen { .folha { margin: 20px auto; box-shadow: 0 4px 20px rgba(0,0,0,.15); padding: 14mm; } }
 @media print { body { background: #fff; } .nao { display: none !important; } .ed:hover { outline: none !important; } }
+body.capturando { background: #fff; } body.capturando .nao { display: none !important; }
+body.capturando .folha { margin: 0 !important; padding: 0 !important; box-shadow: none !important; max-width: none; }
+body.capturando .ed { outline: none !important; } body.capturando .ficha { margin-top: 0; }
 .barra { position: sticky; top: 0; z-index: 9; background: #083a73; color: #fff; padding: 10px 16px; display: flex; gap: 12px; align-items: center; font-size: 10pt; }
 .barra button { background: #fff; color: #0b4f9c; border: 0; border-radius: 6px; padding: 8px 16px; font-weight: 700; cursor: pointer; }
 .capa { background: linear-gradient(135deg, #0b4f9c, #083a73); color: #fff; border-radius: 6px; padding: 18px 22px; display: flex; align-items: center; gap: 20px; }
@@ -311,14 +402,15 @@ table { border-collapse: collapse; width: 100%; }
 .desc { margin-top: 6px; } .mudo { color: #8a97a8; }
 .fotos { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; margin-top: 10px; }
 figure { margin: 0; break-inside: avoid; page-break-inside: avoid; }
-.quadro { width: 100%; aspect-ratio: 4 / 3; background: #eef2f7; border: 1px solid #c9d6e8; border-radius: 4px; display: flex; align-items: center; justify-content: center; overflow: hidden; }
-.quadro img { width: 100%; height: 100%; object-fit: contain; display: block; }
-.quadro .sem { color: #8a97a8; font-size: 9pt; }
+.quadro { width: 100%; background: #eef2f7; border: 1px solid #c9d6e8; border-radius: 4px; overflow: hidden; }
+.quadro img { width: 100%; height: auto; display: block; }
+.quadro .sem { color: #8a97a8; font-size: 9pt; height: 0; padding-top: 37.5%; padding-bottom: 37.5%; text-align: center; line-height: 0; }
 figcaption { font-size: 8.8pt; margin-top: 4px; line-height: 1.35; text-align: left; } figcaption small { color: #5b6b7f; }
 .ed { outline: none; } @media screen { .ed:hover { outline: 1px dashed #8fb0dc; } .ed:focus { outline: 2px solid #3b7fd0; } }
 .assin { margin-top: 40px; text-align: center; break-inside: avoid; } .assin .linha { width: 60%; margin: 0 auto 4px; border-top: 1px solid #1b2735; }
 </style></head><body>
-<div class="barra nao"><b>Pré-visualização</b><span style="flex:1">Clique em qualquer texto para editar antes de salvar.${ctx.iaErro ? ' · IA indisponível: textos automáticos.' : ''}</span><button onclick="print()">Imprimir / Salvar PDF</button></div>
+<div class="barra nao"><b>Pré-visualização</b><span style="flex:1">Clique em qualquer texto para editar. <span id="st"></span>${ctx.iaErro ? ' · IA indisponível: textos automáticos.' : ''}</span>
+  <button onclick="salvarDrive()">☁ Salvar PDF no Drive</button><button onclick="baixarPDF()">⇩ Baixar PDF</button><button onclick="print()">🖨 Imprimir</button></div>
 <div class="folha">
   <div class="capa">${ctx.logo ? `<div class="lg"><img src="${ctx.logo}"></div>` : ''}<div><h1>${esc(op.titulo)}</h1><p>${esc(p.nome)}</p></div></div>
   ${S('Identificação')}
@@ -330,7 +422,7 @@ figcaption { font-size: 8.8pt; margin-top: 4px; line-height: 1.35; text-align: l
   </table>
   <div class="resumo"><div><b>${n('Point')}</b><small>pontos</small></div><div><b>${n('LineString')}</b><small>linhas</small></div><div><b>${n('Polygon')}</b><small>polígonos</small></div><div><b>${ctx.ordemFotos.length}</b><small>fotos</small></div><div><b>${D.caderneta.length}</b><small>anotações</small></div></div>
   ${S('Síntese e andamento das atividades')}<div class="ed" contenteditable="true">${para(ctx.textos.sintese)}</div>
-  ${op.mapa && ctx.mapa ? `${S('Mapa de localização')}<div class="mapa"><img src="${ctx.mapa.url}"><div class="legenda-mapa">Figura 1 – Localização das feições levantadas (${D.feicoes.length}). Base: ${esc(ctx.mapa.base)}. Coordenadas SIRGAS 2000.</div></div>` : ''}
+  ${op.mapa && ctx.mapa ? `<div class="mapa">${S('Mapa de localização')}<img src="${ctx.mapa.url}"><div class="legenda-mapa">Figura 1 – Localização das feições levantadas (${D.feicoes.length}). Base: ${esc(ctx.mapa.base)}. Coordenadas SIRGAS 2000.</div></div>` : ''}
   ${op.crono && D.caderneta.length ? `${S('Cronologia das atividades')}<table class="tab"><thead><tr><th style="width:12%">Data</th><th style="width:11%">Horário</th><th style="width:17%">Atividade</th><th>Descrição</th><th style="width:15%">Equipe</th></tr></thead><tbody>
     ${D.caderneta.map(c => `<tr><td>${dataBR(c.data)}</td><td>${esc(c.horaInicio || '')}${c.horaFim ? '–' + esc(c.horaFim) : ''}</td><td>${esc(c.atividade)}</td><td><b>${esc(c.titulo || '')}</b>${c.titulo && c.descricao ? '<br>' : ''}<span class="ed" contenteditable="true">${esc(c.descricao || '').replace(/\n/g, '<br>')}</span>${c.clima ? `<br><small class="mudo">Clima: ${esc(c.clima)}</small>` : ''}</td><td>${esc(c.equipe || '')}</td></tr>`).join('')}</tbody></table>` : ''}
   ${op.fichas && D.feicoes.length ? `${S('Feições levantadas')}<table class="tab"><thead><tr><th>Código</th><th>Tipo</th><th>Categoria</th><th>Identificação</th><th class="num">E (m)</th><th class="num">N (m)</th><th class="num">Medida</th></tr></thead><tbody>${linhasResumo}</tbody></table>
@@ -341,5 +433,5 @@ figcaption { font-size: 8.8pt; margin-top: 4px; line-height: 1.35; text-align: l
 </div></body></html>`;
   }
 
-  return { abrirOpcoes, gerar };
+  return { abrirOpcoes, gerar, gerarSilencioso };
 })();
