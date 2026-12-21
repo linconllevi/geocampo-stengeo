@@ -18,7 +18,7 @@
  *  6. Copie a URL /exec e coloque em config.js do app.
  */
 
-var VERSAO = '1.3.0';
+var VERSAO = '1.3.1';
 var PASTA_RAIZ_NOME = 'GeoCampo StenGEO';
 var TOKEN_DIAS = 30;
 
@@ -462,10 +462,15 @@ function enviarArquivo_(req, u) {
   var p = obterProjeto_(req.projetoId, u);
   if (!req.base64 || !req.nome) throw new Error('Arquivo vazio.');
   var pasta = req.caminho && req.caminho.length ? pastaCaminho_(p, req.caminho) : pastaProjeto_(p, req.pasta || 'Arquivos');
+  var marca = req.idLocal ? ' | id ' + req.idLocal : '';
+  if (marca) { // reenvio após queda de conexão: devolve o arquivo já recebido em vez de duplicar
+    var ex = pasta.getFilesByName(req.nome);
+    while (ex.hasNext()) { var e = ex.next(); if ((e.getDescription() || '').indexOf(marca) >= 0) return { driveId: e.getId(), url: e.getUrl(), tamanho: e.getSize(), jaExistia: true }; }
+  }
   var bytes = Utilities.base64Decode(req.base64);
   var blob = Utilities.newBlob(bytes, req.mime || 'application/octet-stream', req.nome);
   var f = pasta.createFile(blob);
-  f.setDescription('GeoCampo | projeto ' + p.id + ' | enviado por ' + u.email);
+  f.setDescription('GeoCampo | projeto ' + p.id + ' | enviado por ' + u.email + marca);
   return { driveId: f.getId(), url: f.getUrl(), tamanho: f.getSize() };
 }
 
@@ -490,11 +495,12 @@ function organizarDrive_(req, u) {
   ['feicoes', 'caderneta'].forEach(function (c) {
     lerTabela_(COLECOES[c]).forEach(function (r) { if (r.projetoId === p.id) { var d = registroDe_(r); if (!d.excluido) regs[d.id] = d; } });
   });
-  var movidas = 0, fichas = 0, alvos = {};
+  var movidas = 0, fichas = 0, alvos = {}, nomesFotos = {}, idsFotos = {};
   var pastaDe = function (ref) { var k = caminhoRegistro_(ref).join('/'); if (!alvos[k]) alvos[k] = pastaCaminho_(p, caminhoRegistro_(ref)); return alvos[k]; };
   lerTabela_(COLECOES.fotos).forEach(function (r) {
     if (r.projetoId !== p.id || !r.driveId) return;
     var ft = registroDe_(r);
+    if (!ft.excluido) { nomesFotos[ft.nome] = true; idsFotos[ft.driveId] = true; }
     try {
       var arq = DriveApp.getFileById(ft.driveId);
       if (ft.excluido) { return; }
@@ -513,6 +519,16 @@ function organizarDrive_(req, u) {
     if (it.hasNext()) { var a = it.next(); if (a.getBlob().getDataAsString() !== txt) { a.setContent(txt); fichas++; } }
     else { pasta.createFile(nome, txt, MimeType.PLAIN_TEXT).setDescription('GeoCampo | projeto ' + p.id + ' | ficha'); fichas++; }
   });
+  // arquivos órfãos em "Fotos de campo": cópias duplicadas de fotos já organizadas
+  var duplicadas = 0, lixo = [];
+  var itf = raiz.getFoldersByName('Fotos de campo');
+  while (itf.hasNext()) {
+    var arqs = itf.next().getFiles();
+    while (arqs.hasNext()) {
+      var a = arqs.next();
+      if (!idsFotos[a.getId()] && nomesFotos[a.getName()]) { duplicadas++; if (req.limparDuplicadas) a.setTrashed(true); else lixo.push(a.getName()); }
+    }
+  }
   // remove pastas vazias que sobraram (renomeações/exclusões)
   var removidas = 0;
   ['01 - Pontos', '02 - Linhas', '03 - Polígonos', '04 - Caderneta de campo', 'Fotos de campo'].forEach(function (n) {
@@ -523,7 +539,7 @@ function organizarDrive_(req, u) {
       if (!pai.getFiles().hasNext() && !pai.getFolders().hasNext()) pai.setTrashed(true);
     }
   });
-  return { movidas: movidas, fichas: fichas, pastasRemovidas: removidas, url: raiz.getUrl() };
+  return { movidas: movidas, fichas: fichas, pastasRemovidas: removidas, duplicadas: duplicadas, duplicadasRemovidas: !!req.limparDuplicadas, nomesDuplicadas: lixo, url: raiz.getUrl() };
 }
 
 function baixarArquivo_(req, u) {

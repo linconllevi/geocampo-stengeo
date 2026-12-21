@@ -846,8 +846,10 @@ ${fc.features.map(f => `<Placemark><name>${xe(f.properties.codigo)}</name><descr
     toast('Sincronizando e organizando as pastas do Drive…');
     try {
       await sincronizarTudo(false);
-      const r = await API.chamar('organizarDrive', { projetoId: projeto.id });
-      toast(`Drive organizado: ${r.movidas} foto(s) movida(s), ${r.fichas} ficha(s) atualizada(s).`);
+      let r = await API.chamar('organizarDrive', { projetoId: projeto.id });
+      if (r.duplicadas && confirm(`Foram encontradas ${r.duplicadas} cópia(s) duplicada(s) de fotos na pasta "Fotos de campo" (envios repetidos por queda de conexão). As fotos originais já estão nas pastas dos pontos.\n\nMover as cópias para a lixeira do Drive? (podem ser recuperadas por 30 dias)`))
+        r = await API.chamar('organizarDrive', { projetoId: projeto.id, limparDuplicadas: true });
+      toast(`Drive organizado: ${r.movidas} foto(s) movida(s), ${r.fichas} ficha(s) atualizada(s)${r.duplicadasRemovidas ? ', ' + r.duplicadas + ' cópia(s) duplicada(s) na lixeira' : ''}.`);
       if (r.url && confirm('Pastas organizadas por ponto/linha/polígono/dia. Abrir a pasta do projeto no Drive?')) window.open(r.url, '_blank');
     } catch (e) { toast('Organizar Drive: ' + e.message, true); }
   }

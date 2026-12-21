@@ -73,7 +73,7 @@ const API = (() => {
         if (!b) continue;
         progresso(`Enviando ${col === 'fotos' ? 'foto' : 'arquivo'} ${i + 1}/${pend.length}…`);
         const r = await chamar('enviarArquivo', {
-          projetoId: pid, caminho: await caminhoDrive(col, rec), pasta: col === 'fotos' ? 'Fotos de campo' : (rec.pasta || 'Arquivos'),
+          projetoId: pid, idLocal: rec.id, caminho: await caminhoDrive(col, rec), pasta: col === 'fotos' ? 'Fotos de campo' : (rec.pasta || 'Arquivos'),
           nome: rec.nome || (rec.id + '.jpg'), mime: b.blob.type, base64: await blobParaBase64(b.blob)
         });
         rec.driveId = r.driveId; rec.url = r.url; rec.atualizadoEm = Date.now(); rec._sujo = 1;
