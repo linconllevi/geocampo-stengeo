@@ -192,7 +192,8 @@ main { grid-area: main; position: relative; overflow: hidden; }
 .secao { border-top: 1px solid var(--borda); margin-top: 14px; padding-top: 4px; }
 
 .visor { position: fixed; inset: 0; z-index: 3000; background: rgba(0,0,0,.92); display: grid; place-items: center; }
-.visor img { max-width: 96vw; max-height: 92vh; }
+.visor { grid-template-rows: 1fr auto; } .visor img { max-width: 96vw; max-height: 80vh; align-self: center; justify-self: center; }
+.visor-leg { display: flex; gap: 8px; width: min(680px, 94vw); margin: 10px auto 18px; } .visor-leg input { margin: 0; }
 .toast { position: fixed; left: 50%; bottom: calc(var(--nav-h) + 16px); transform: translateX(-50%); background: #1b2735; color: #fff; padding: 10px 16px; border-radius: 10px; z-index: 4000; font-size: .9rem; max-width: 90vw; box-shadow: var(--sombra); }
 .toast.erro { background: var(--vermelho); }
 .progresso { height: 6px; background: var(--azul-cl); border-radius: 3px; overflow: hidden; margin-top: 8px; }

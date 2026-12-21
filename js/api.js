@@ -45,6 +45,16 @@ const API = (() => {
     return blob;
   }
 
+  /* ---------- Pastas no Drive (mesma regra do servidor) ---------- */
+  const PASTA_TIPO = { Point: '01 - Pontos', LineString: '02 - Linhas', Polygon: '03 - Polígonos' };
+  async function caminhoDrive(col, rec) {
+    if (col === 'arquivos') return ['05 - Arquivos importados', ...(rec.grupo ? rec.grupo.split(' / ') : [rec.pasta || 'Outros'])];
+    const ref = (await DB.get('feicoes', rec.refId)) || (await DB.get('caderneta', rec.refId));
+    if (!ref) return ['Fotos de campo'];
+    if (ref.tipo && PASTA_TIPO[ref.tipo]) return [PASTA_TIPO[ref.tipo], ref.codigo + (ref.titulo || ref.categoria ? ' - ' + (ref.titulo || ref.categoria) : '')];
+    return ['04 - Caderneta de campo', `${ref.data || ''} - ${ref.atividade || 'Anotação'}${ref.titulo ? ' - ' + ref.titulo : ''}`];
+  }
+
   /* ---------- Sincronização de um projeto ---------- */
   let sincronizando = false;
   async function sincronizarProjeto(pid, progresso = () => {}) {
@@ -63,7 +73,7 @@ const API = (() => {
         if (!b) continue;
         progresso(`Enviando ${col === 'fotos' ? 'foto' : 'arquivo'} ${i + 1}/${pend.length}…`);
         const r = await chamar('enviarArquivo', {
-          projetoId: pid, pasta: col === 'fotos' ? 'Fotos de campo' : (rec.pasta || 'Arquivos'),
+          projetoId: pid, caminho: await caminhoDrive(col, rec), pasta: col === 'fotos' ? 'Fotos de campo' : (rec.pasta || 'Arquivos'),
           nome: rec.nome || (rec.id + '.jpg'), mime: b.blob.type, base64: await blobParaBase64(b.blob)
         });
         rec.driveId = r.driveId; rec.url = r.url; rec.atualizadoEm = Date.now(); rec._sujo = 1;
@@ -93,6 +103,10 @@ const API = (() => {
       await DB.putVarios(col, atualizar);
     }
     await DB.kv('sync_' + pid, r.servidorEm);
+    // reorganiza as pastas do Drive quando feições/fotos mudaram (no máximo a cada 10 min)
+    const mudou = (envios.feicoes || []).length || (envios.fotos || []).length || (envios.caderneta || []).length;
+    const ultOrg = (await DB.kv('org_' + pid)) || 0;
+    if (mudou && Date.now() - ultOrg > 600000) { await DB.kv('org_' + pid, Date.now()); chamar('organizarDrive', { projetoId: pid }).catch(e => console.warn('organizar', e)); }
     const p2 = await DB.get('projetos', pid);
     if (p2) { p2._sync = Date.now(); await DB.put('projetos', p2); }
     return r;
@@ -147,7 +161,7 @@ Regras:
   };
 
   async function ia(texto, modo = 'melhorar', contexto = '', audio = null) {
-    const prompt = `${MODOS[modo] || MODOS.melhorar}\n${contexto ? 'Contexto do registro: ' + contexto + '\n' : ''}\n${modo === 'audio' ? 'Texto já escrito (somente contexto)' : 'Texto original'}:\n"""${texto}"""`;
+    const prompt = modo === 'livre' ? texto : `${MODOS[modo] || MODOS.melhorar}\n${contexto ? 'Contexto do registro: ' + contexto + '\n' : ''}\n${modo === 'audio' ? 'Texto já escrito (somente contexto)' : 'Texto original'}:\n"""${texto}"""`;
     const chaveLocal = localStorage.getItem('gc_gemini_key');
     if (chaveLocal) {
       const modelo = localStorage.getItem('gc_gemini_modelo') || 'gemini-3.8-flash';

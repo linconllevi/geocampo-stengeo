@@ -185,6 +185,8 @@ const App = (() => {
         <div class="linha-btns"><div class="esp"><h2 style="margin:0">${esc(projeto.nome)}</h2>
           <div class="meta">${esc([projeto.cliente, projeto.municipio].filter(Boolean).join(' · ') || 'Sem cliente/município')}</div></div>
           <button class="btn" onclick="App.editarProjeto('${projeto.id}')">Editar</button>
+          <button class="btn" onclick="App.relatorio()">📄 Relatório PDF</button>
+          <button class="btn" onclick="App.organizarDrive()">📁 Organizar Drive</button>
           <button class="btn primario" onclick="App.exportarQGIS()">⇩ Exportar QGIS</button></div>
         <div class="ficha">
           <div><small>Responsável técnico</small><b>${esc(projeto.responsavel || '—')}</b></div>
@@ -621,8 +623,18 @@ ${fc.features.map(f => `<Placemark><name>${xe(f.properties.codigo)}</name><descr
 
   async function verFoto(id) {
     const f = await DB.get('fotos', id);
-    try { const b = await API.obterBlob(f); if (!b) throw new Error('indisponível offline'); $('#visor-img').src = urlBlob(id, b); $('#visor').hidden = false; }
+    try {
+      const b = await API.obterBlob(f); if (!b) throw new Error('indisponível offline');
+      $('#visor-img').src = urlBlob(id, b); $('#visor-leg').value = f.legenda || ''; $('#visor').dataset.id = id; $('#visor').hidden = false;
+    }
     catch (e) { toast('Foto não disponível: ' + e.message, true); }
+  }
+
+  async function salvarLegendaVisor() {
+    const id = $('#visor').dataset.id, f = await DB.get('fotos', id); if (!f) return;
+    f.legenda = $('#visor-leg').value.trim(); f.legendaIA = false; f.atualizadoEm = Date.now(); f._sujo = 1;
+    await DB.put('fotos', f); await recarregarCache(); $('#visor').hidden = true; toast('Legenda salva.');
+    if (form) renderGaleria(form.tipo, form.rec.id, '#galeria-form'); agendarSync();
   }
 
   async function excluirFoto(id) {
@@ -827,56 +839,24 @@ ${fc.features.map(f => `<Placemark><name>${xe(f.properties.codigo)}</name><descr
     fecharModal(); await recarregarCache(); render(); agendarSync();
   }
 
-  /* ---------- relatório (impressão / PDF) ---------- */
-  async function relatorio() {
-    const w = window.open('', '_blank');
-    if (!w) return toast('Permita pop-ups para gerar o relatório.', true);
-    w.document.write('<p style="font-family:sans-serif">Gerando relatório…</p>');
-    const fotoHtml = async refId => {
-      const fs = cache.fotos.filter(f => f.refId === refId);
-      const partes = [];
-      for (const f of fs) {
-        try { const b = await API.obterBlob(f); if (b) partes.push(`<figure><img src="${urlBlob(f.id, b)}"><figcaption>${esc(f.legenda || fmtData(f.dataHora))}</figcaption></figure>`); } catch (e) {}
-      }
-      return partes.length ? `<div class="fotos">${partes.join('')}</div>` : '';
-    };
-    const cad = [...cache.caderneta].sort((a, b) => (a.data + a.horaInicio).localeCompare(b.data + b.horaInicio));
-    const feic = [...cache.feicoes].sort((a, b) => String(a.codigo).localeCompare(String(b.codigo), 'pt', { numeric: true }));
-    let corpo = '';
-    for (const c of cad) corpo += `<div class="bloco"><h3>${new Date(c.data + 'T12:00').toLocaleDateString('pt-BR')} · ${esc(c.horaInicio)}${c.horaFim ? '–' + esc(c.horaFim) : ''} · ${esc(c.atividade)}</h3>
-      ${c.titulo ? `<p><b>${esc(c.titulo)}</b></p>` : ''}<p>${esc(c.descricao).replace(/\n/g, '<br>')}</p>
-      <p class="meta">${c.equipe ? 'Equipe: ' + esc(c.equipe) : ''}${c.clima ? ' · Clima: ' + esc(c.clima) : ''}</p>${await fotoHtml(c.id)}</div>`;
-    let tab = '';
-    for (const f of feic) {
-      const m = Geo.medidas(f.geometria); const ct = m.centro; const u = ct ? Geo.paraUTM(ct[1], ct[0]) : null;
-      tab += `<div class="bloco"><h3>${esc(f.codigo)} · ${esc(f.categoria || ROTULO_TIPO[f.tipo])}${f.titulo ? ' · ' + esc(f.titulo) : ''}</h3>
-        <p class="meta">${u ? `UTM ${u.zona} (SIRGAS 2000) E ${u.e.toFixed(2)} N ${u.n.toFixed(2)} · ${ct[1].toFixed(6)}, ${ct[0].toFixed(6)}` : ''}
-        ${m.comprimento ? ' · Comprimento ' + Geo.fmtDist(m.comprimento) : ''}${m.area ? ' · Área ' + Geo.fmtArea(m.area) : ''}${f.precisao ? ' · ±' + f.precisao + ' m' : ''}</p>
-        <p>${esc(f.descricao).replace(/\n/g, '<br>')}</p>
-        ${(f.atributos || []).length ? `<table>${f.atributos.map(a => `<tr><th>${esc(a.k)}</th><td>${esc(a.v)}</td></tr>`).join('')}</table>` : ''}
-        ${await fotoHtml(f.id)}</div>`;
-    }
-    w.document.open();
-    w.document.write(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><title>Caderneta de campo - ${esc(projeto.nome)}</title><style>
-      body{font-family:Arial,Helvetica,sans-serif;color:#1b2735;margin:0;font-size:11pt}
-      header{background:#0b4f9c;color:#fff;padding:18px 28px;display:flex;align-items:center;gap:18px}
-      header img{height:70px;background:#fff;border-radius:6px;padding:4px 8px} header h1{margin:0;font-size:18pt} header p{margin:2px 0 0;color:#d6e4f7}
-      main{padding:10px 28px} h2{color:#0b4f9c;border-bottom:3px solid #0b4f9c;padding-bottom:4px;margin-top:24px;font-size:14pt}
-      h3{color:#083a73;font-size:11.5pt;margin:0 0 6px} .bloco{border-left:4px solid #0b4f9c;padding:6px 12px;margin:12px 0;page-break-inside:avoid}
-      .meta{color:#5b6b7f;font-size:9.5pt} table{border-collapse:collapse;margin:6px 0;font-size:10pt} th{background:#e8f0fb;color:#083a73;text-align:left}
-      th,td{border:1px solid #c9d6e8;padding:4px 8px} .fotos{display:grid;grid-template-columns:1fr 1fr;gap:8px} figure{margin:0}
-      figure img{width:100%;max-height:300px;object-fit:cover;border:1px solid #c9d6e8} figcaption{font-size:8.5pt;color:#5b6b7f}
-      .ficha td{border:0;padding:2px 12px 2px 0} @media print{.nao{display:none}}</style></head><body>
-      <header><img src="${new URL('img/logo.png', location.href)}"><div><h1>Caderneta de Campo</h1><p>${esc(projeto.nome)}</p></div></header>
-      <main><button class="nao" onclick="print()" style="margin:12px 0;padding:8px 16px;background:#0b4f9c;color:#fff;border:0;border-radius:6px">Imprimir / salvar em PDF</button>
-      <table class="ficha"><tr><td><b>Cliente:</b> ${esc(projeto.cliente || '—')}</td><td><b>Município:</b> ${esc(projeto.municipio || '—')}</td></tr>
-      <tr><td><b>Responsável técnico:</b> ${esc(projeto.responsavel || '—')}</td><td><b>Contrato:</b> ${esc(projeto.contrato || '—')}</td></tr>
-      <tr><td colspan="2"><b>Emitido em:</b> ${new Date().toLocaleString('pt-BR')} por ${esc(usuario.nome)}</td></tr></table>
-      ${projeto.descricao ? `<p>${esc(projeto.descricao)}</p>` : ''}
-      <h2>1. Registro de atividades</h2>${corpo || '<p class="meta">Sem anotações.</p>'}
-      <h2>2. Pontos, linhas e polígonos levantados</h2>${tab || '<p class="meta">Sem feições.</p>'}
-      </main></body></html>`);
-    w.document.close();
+  /* ---------- relatório (PDF) ---------- */
+  const relatorio = () => Relatorio.abrirOpcoes();
+  async function organizarDrive() {
+    if (!navigator.onLine) return toast('Conecte-se à internet para organizar o Drive.', true);
+    toast('Sincronizando e organizando as pastas do Drive…');
+    try {
+      await sincronizarTudo(false);
+      const r = await API.chamar('organizarDrive', { projetoId: projeto.id });
+      toast(`Drive organizado: ${r.movidas} foto(s) movida(s), ${r.fichas} ficha(s) atualizada(s).`);
+      if (r.url && confirm('Pastas organizadas por ponto/linha/polígono/dia. Abrir a pasta do projeto no Drive?')) window.open(r.url, '_blank');
+    } catch (e) { toast('Organizar Drive: ' + e.message, true); }
+  }
+  const dadosRelatorio = () => ({ projeto, usuario, feicoes: cache.feicoes, caderneta: cache.caderneta, fotos: cache.fotos });
+  async function salvarLegenda(id, legenda) {
+    const f = await DB.get('fotos', id); if (!f) return;
+    f.legenda = legenda; f.legendaIA = true; f.atualizadoEm = Date.now(); f._sujo = 1;
+    await DB.put('fotos', f); const c = cache.fotos.find(x => x.id === id); if (c) c.legenda = legenda;
+    agendarSync();
   }
 
   /* ======================= ARQUIVOS ======================= */
@@ -1225,7 +1205,7 @@ ${fc.features.map(f => `<Placemark><name>${xe(f.properties.codigo)}</name><descr
   return {
     esc, toast, modal, fecharModal, renderPainel, corDe, projetoAtual, ir, renderProjetos, abrirProjeto, editarProjeto, salvarProjeto, excluirProjeto,
     novaFeicao, abrirFeicao, salvarFeicao, excluirFeicao, editarGeom, verNoMapa, addAttr, filtrar, exportar, baixarExport,
-    adicionarFotos, verFoto, excluirFoto, ia, ditar, aplicarIA, renderCaderneta, abrirCaderneta, salvarCaderneta, excluirCaderneta, relatorio,
+    adicionarFotos, verFoto, excluirFoto, ia, ditar, aplicarIA, renderCaderneta, abrirCaderneta, salvarCaderneta, excluirCaderneta, relatorio, organizarDrive, salvarLegendaVisor, dadosRelatorio, salvarLegenda,
     pasta, verTipo, exportarQGIS, escolherArquivos, baixarArquivo, baixarFotos, arquivoNoMapa, moverArquivo, excluirArquivo, arquivosDoProjeto,
     alterarSenha, salvarIALocal, salvarIAServidor, carregarUsuarios, admUsuario, admSenha, limparLocal, instalar, sair,
     sincronizarTudo, redesenharMapa

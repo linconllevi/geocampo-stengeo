@@ -1,8 +1,8 @@
 /* Service worker: app offline + cache dos blocos do mapa */
-const VERSAO = 'geocampo-v1.3.0';
+const VERSAO = 'geocampo-v1.4.0';
 const SHELL = [
   './', 'index.html', 'config.js', 'manifest.webmanifest', 'css/app.css',
-  'js/db.js', 'js/geo.js', 'js/api.js', 'js/mapa.js', 'js/gis.js', 'js/app.js',
+  'js/db.js', 'js/geo.js', 'js/api.js', 'js/mapa.js', 'js/gis.js', 'js/relatorio.js', 'js/app.js',
   'lib/leaflet.js', 'lib/leaflet.css', 'lib/leaflet-geoman.min.js', 'lib/leaflet-geoman.css', 'lib/proj4.js',
   'lib/togeojson.umd.js', 'lib/jszip.min.js', 'lib/shp.min.js', 'lib/sql-wasm.js', 'lib/sql-wasm.wasm',
   'lib/georaster.browser.bundle.min.js', 'lib/georaster-layer-for-leaflet.min.js',

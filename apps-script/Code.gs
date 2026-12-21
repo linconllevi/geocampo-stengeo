@@ -18,7 +18,7 @@
  *  6. Copie a URL /exec e coloque em config.js do app.
  */
 
-var VERSAO = '1.2.0';
+var VERSAO = '1.3.0';
 var PASTA_RAIZ_NOME = 'GeoCampo StenGEO';
 var TOKEN_DIAS = 30;
 
@@ -58,6 +58,7 @@ function doPost(e) {
       excluirProjeto: excluirProjeto_,
       sincronizar: sincronizar_,
       enviarArquivo: enviarArquivo_,
+      organizarDrive: organizarDrive_,
       baixarArquivo: baixarArquivo_,
       ia: ia_,
       statusIA: function () { return { configurada: !!prop_('GEMINI_API_KEY') }; },
@@ -437,15 +438,92 @@ function registroDe_(r) {
 
 /* ======================= ARQUIVOS (DRIVE) ======================= */
 
+function nomePasta_(t) { return String(t || '').replace(/[\/\\:*?"<>|]+/g, '-').replace(/\s+/g, ' ').trim().slice(0, 90) || 'Sem nome'; }
+
+function subpasta_(pai, nome) {
+  var it = pai.getFoldersByName(nome);
+  return it.hasNext() ? it.next() : pai.createFolder(nome);
+}
+
+function pastaCaminho_(p, caminho) {
+  var f = pastaProjeto_(p);
+  (caminho || []).forEach(function (n) { f = subpasta_(f, nomePasta_(n)); });
+  return f;
+}
+
+var PASTA_TIPO = { Point: '01 - Pontos', LineString: '02 - Linhas', Polygon: '03 - Polígonos' };
+function caminhoRegistro_(ref) {
+  if (!ref) return ['Fotos de campo'];
+  if (ref.tipo && PASTA_TIPO[ref.tipo]) return [PASTA_TIPO[ref.tipo], ref.codigo + (ref.titulo || ref.categoria ? ' - ' + (ref.titulo || ref.categoria) : '')];
+  return ['04 - Caderneta de campo', String(ref.data || '') + ' - ' + (ref.atividade || 'Anotação') + (ref.titulo ? ' - ' + ref.titulo : '')];
+}
+
 function enviarArquivo_(req, u) {
   var p = obterProjeto_(req.projetoId, u);
   if (!req.base64 || !req.nome) throw new Error('Arquivo vazio.');
-  var pasta = pastaProjeto_(p, req.pasta || 'Arquivos');
+  var pasta = req.caminho && req.caminho.length ? pastaCaminho_(p, req.caminho) : pastaProjeto_(p, req.pasta || 'Arquivos');
   var bytes = Utilities.base64Decode(req.base64);
   var blob = Utilities.newBlob(bytes, req.mime || 'application/octet-stream', req.nome);
   var f = pasta.createFile(blob);
   f.setDescription('GeoCampo | projeto ' + p.id + ' | enviado por ' + u.email);
   return { driveId: f.getId(), url: f.getUrl(), tamanho: f.getSize() };
+}
+
+function fichaTexto_(f) {
+  var d = f.geometria || {}, c = d.coordinates || [];
+  var pt = d.type === 'Point' ? c : (d.type === 'LineString' ? c[0] : (c[0] || [])[0]);
+  var l = ['GEOCAMPO - FICHA DE CAMPO', '', 'Código: ' + f.codigo, 'Tipo: ' + ({ Point: 'Ponto', LineString: 'Linha', Polygon: 'Polígono' }[d.type] || ''),
+    'Categoria: ' + (f.categoria || '-'), 'Identificação: ' + (f.titulo || '-'),
+    'Coordenada (lon, lat WGS84/SIRGAS2000): ' + (pt && pt.length ? pt[0] + ', ' + pt[1] : '-'),
+    'Data: ' + (f.criadoEm || '') + '   Responsável: ' + (f.autorNome || f.autor || '')];
+  (f.atributos || []).forEach(function (a) { if (a.k) l.push(a.k + ': ' + a.v); });
+  if (f.tags) l.push('Tags: ' + f.tags);
+  l.push('', 'DESCRIÇÃO', f.descricao || '-');
+  return l.join('\r\n');
+}
+
+/** Organiza as fotos do projeto em pastas por ponto/linha/polígono/dia da caderneta e grava uma ficha por feição */
+function organizarDrive_(req, u) {
+  var p = obterProjeto_(req.projetoId, u);
+  var raiz = pastaProjeto_(p);
+  var regs = {};
+  ['feicoes', 'caderneta'].forEach(function (c) {
+    lerTabela_(COLECOES[c]).forEach(function (r) { if (r.projetoId === p.id) { var d = registroDe_(r); if (!d.excluido) regs[d.id] = d; } });
+  });
+  var movidas = 0, fichas = 0, alvos = {};
+  var pastaDe = function (ref) { var k = caminhoRegistro_(ref).join('/'); if (!alvos[k]) alvos[k] = pastaCaminho_(p, caminhoRegistro_(ref)); return alvos[k]; };
+  lerTabela_(COLECOES.fotos).forEach(function (r) {
+    if (r.projetoId !== p.id || !r.driveId) return;
+    var ft = registroDe_(r);
+    try {
+      var arq = DriveApp.getFileById(ft.driveId);
+      if (ft.excluido) { return; }
+      var alvo = pastaDe(regs[ft.refId]);
+      var pais = arq.getParents(), dentro = false;
+      while (pais.hasNext()) if (pais.next().getId() === alvo.getId()) dentro = true;
+      if (!dentro) { arq.moveTo(alvo); movidas++; }
+    } catch (e) {}
+  });
+  // fichas por feição
+  Object.keys(regs).forEach(function (id) {
+    var f = regs[id];
+    if (!f.tipo || !PASTA_TIPO[f.tipo]) return;
+    var pasta = pastaDe(f), nome = 'Ficha ' + nomePasta_(f.codigo) + '.txt', txt = fichaTexto_(f);
+    var it = pasta.getFilesByName(nome);
+    if (it.hasNext()) { var a = it.next(); if (a.getBlob().getDataAsString() !== txt) { a.setContent(txt); fichas++; } }
+    else { pasta.createFile(nome, txt, MimeType.PLAIN_TEXT).setDescription('GeoCampo | projeto ' + p.id + ' | ficha'); fichas++; }
+  });
+  // remove pastas vazias que sobraram (renomeações/exclusões)
+  var removidas = 0;
+  ['01 - Pontos', '02 - Linhas', '03 - Polígonos', '04 - Caderneta de campo', 'Fotos de campo'].forEach(function (n) {
+    var it = raiz.getFoldersByName(n);
+    while (it.hasNext()) {
+      var pai = it.next(), subs = pai.getFolders();
+      while (subs.hasNext()) { var sf = subs.next(); if (!sf.getFiles().hasNext() && !sf.getFolders().hasNext()) { sf.setTrashed(true); removidas++; } }
+      if (!pai.getFiles().hasNext() && !pai.getFolders().hasNext()) pai.setTrashed(true);
+    }
+  });
+  return { movidas: movidas, fichas: fichas, pastasRemovidas: removidas, url: raiz.getUrl() };
 }
 
 function baixarArquivo_(req, u) {
