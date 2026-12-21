@@ -1130,6 +1130,10 @@ ${fc.features.map(f => `<Placemark><name>${xe(f.properties.codigo)}</name><descr
 
         ${promptInstalar ? `<div class="card"><h4>Instalar aplicativo</h4><p class="meta">Adicione o GeoCampo à tela inicial para usar como app.</p><button class="btn primario" onclick="App.instalar()">Instalar</button></div>` : ''}
 
+        <div class="card"><h4>Versão do app</h4>
+          <p class="meta">GeoCampo <b id="versao-app">…</b></p>
+          <div class="linha-btns"><button class="btn" onclick="App.atualizarApp()">⟳ Atualizar app agora</button></div></div>
+
         <div class="card"><h4>Dados do aparelho</h4>
           <p class="meta">Fotos, camadas e registros ficam guardados no aparelho para uso offline.</p>
           <div class="linha-btns"><button class="btn perigo" onclick="App.limparLocal()">Apagar dados locais</button></div></div>
@@ -1143,6 +1147,7 @@ ${fc.features.map(f => `<Placemark><name>${xe(f.properties.codigo)}</name><descr
       </div>
       <h3>Usuários</h3><div id="lista-usuarios"><button class="btn" onclick="App.carregarUsuarios()">Carregar usuários</button></div>` : ''}
     </div>`;
+    caches.keys().then(ks => { const v = ks.find(k => k.startsWith('geocampo-v')); const el = $('#versao-app'); if (el) el.textContent = v ? v.replace('geocampo-', '') : 'sem cache'; }).catch(() => {});
     const st = $('#ia-status');
     if (localStorage.getItem('gc_gemini_key')) st.textContent = '✅ Usando chave própria deste aparelho.';
     else API.chamar('statusIA').then(r => st.textContent = r.configurada ? '✅ IA disponível (chave do servidor).' : '⚠️ Chave não configurada no servidor. Peça ao administrador ou use uma chave própria.')
@@ -1196,6 +1201,14 @@ ${fc.features.map(f => `<Placemark><name>${xe(f.properties.codigo)}</name><descr
     if (!confirm((pend ? `ATENÇÃO: há ${pend} item(ns) ainda não sincronizado(s) que serão perdidos.\n` : '') + 'Apagar todos os dados locais deste aparelho?')) return;
     await DB.limparTudo(); localStorage.removeItem('gc_projeto'); location.reload();
   }
+  async function atualizarApp() {
+    toast('Atualizando o app…');
+    try {
+      if (navigator.serviceWorker) for (const r of await navigator.serviceWorker.getRegistrations()) await r.update();
+      for (const k of await caches.keys()) if (k.startsWith('geocampo-')) await caches.delete(k);
+    } catch (e) {}
+    location.reload();
+  }
   async function instalar() { if (promptInstalar) { promptInstalar.prompt(); promptInstalar = null; renderConfig(); } }
 
   /* ======================= SINCRONIZAÇÃO ======================= */
@@ -1248,7 +1261,7 @@ ${fc.features.map(f => `<Placemark><name>${xe(f.properties.codigo)}</name><descr
     novaFeicao, abrirFeicao, salvarFeicao, excluirFeicao, editarGeom, verNoMapa, addAttr, filtrar, exportar, baixarExport,
     adicionarFotos, verFoto, excluirFoto, ia, ditar, aplicarIA, renderCaderneta, abrirCaderneta, salvarCaderneta, excluirCaderneta, relatorio, organizarDrive, salvarRelatorioPDF, relatorioDiarioAuto, salvarLegendaVisor, dadosRelatorio, salvarLegenda,
     pasta, verTipo, exportarQGIS, escolherArquivos, baixarArquivo, baixarFotos, arquivoNoMapa, moverArquivo, excluirArquivo, arquivosDoProjeto,
-    alterarSenha, salvarIALocal, salvarIAServidor, carregarUsuarios, admUsuario, admSenha, limparLocal, instalar, sair,
+    alterarSenha, salvarIALocal, salvarIAServidor, carregarUsuarios, admUsuario, admSenha, limparLocal, instalar, atualizarApp, sair,
     sincronizarTudo, redesenharMapa
   };
 })();

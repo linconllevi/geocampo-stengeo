@@ -1,5 +1,5 @@
 /* Service worker: app offline + cache dos blocos do mapa */
-const VERSAO = 'geocampo-v1.5.1';
+const VERSAO = 'geocampo-v1.6.0';
 const SHELL = [
   './', 'index.html', 'config.js', 'manifest.webmanifest', 'css/app.css',
   'js/db.js', 'js/geo.js', 'js/api.js', 'js/mapa.js', 'js/gis.js', 'js/relatorio.js', 'js/app.js',
@@ -33,7 +33,7 @@ self.addEventListener('fetch', e => {
   }
   if (new URL(url).origin === location.origin) {
     // app: rede primeiro (para pegar atualizações), cache se offline
-    e.respondWith(fetch(e.request).then(r => { const cp = r.clone(); caches.open(VERSAO).then(c => c.put(e.request, cp)); return r; })
+    e.respondWith(fetch(e.request, { cache: 'no-cache' }).then(r => { const cp = r.clone(); caches.open(VERSAO).then(c => c.put(e.request, cp)); return r; })
       .catch(() => caches.match(e.request, { ignoreSearch: true }).then(r => r || caches.match('index.html'))));
   }
 });
