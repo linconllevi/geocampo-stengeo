@@ -18,7 +18,7 @@
  *  6. Copie a URL /exec e coloque em config.js do app.
  */
 
-var VERSAO = '1.4.0';
+var VERSAO = '1.4.1';
 var PASTA_RAIZ_NOME = 'GeoCampo StenGEO';
 var TOKEN_DIAS = 30;
 
@@ -534,6 +534,21 @@ function organizarDrive_(req, u) {
   }
   // remove pastas vazias que sobraram (renomeações/exclusões)
   var removidas = 0;
+  // pastas antigas de arquivos importados (versões anteriores) vão para "05 - Arquivos importados"
+  var imp = subpasta_(raiz, '05 - Arquivos importados');
+  ['Vetores', 'Imagens e Raster', 'Documentos', 'Outros', 'Projetos QGIS', 'Arquivos'].forEach(function (n) {
+    var it = raiz.getFoldersByName(n);
+    while (it.hasNext()) {
+      var velha = it.next(), destino = imp.getFoldersByName(n);
+      if (destino.hasNext()) { // já existe: move o conteúdo
+        var d = destino.next(), fs = velha.getFiles(), ps = velha.getFolders();
+        while (fs.hasNext()) fs.next().moveTo(d);
+        while (ps.hasNext()) ps.next().moveTo(d);
+        velha.setTrashed(true);
+      } else velha.moveTo(imp);
+      movidas++;
+    }
+  });
   // a estrutura 01–06 é fixa; só saem subpastas vazias e a pasta antiga "Fotos de campo" quando vazia
   ['01 - Pontos', '02 - Linhas', '03 - Polígonos', '04 - Caderneta de campo', 'Fotos de campo'].forEach(function (n) {
     var it = raiz.getFoldersByName(n);
