@@ -885,7 +885,7 @@ ${fc.features.map(f => `<Placemark><name>${xe(f.properties.codigo)}</name><descr
       for (const d of dias) {
         diariosFeitos.add(projeto.id + d);
         try {
-          const r = await Relatorio.gerarSilencioso({ ini: d, fim: d, titulo: 'Relatório Diário de Campo', mapa: true, crono: true, fichas: true, fotoscad: true, ia: true, legendas: true });
+          const r = await Relatorio.gerarSilencioso({ ini: d, fim: d, titulo: 'Relatório Diário de Campo', mapa: true, crono: true, fichas: true, fotoscad: true, ia: true, legendas: true, todos: true, fichasPeriodo: true });
           if (r) toast(`Relatório diário de ${new Date(d + 'T12:00').toLocaleDateString('pt-BR')} gerado e salvo no Drive.`);
         } catch (e) { console.warn('relatório diário', e); }
       }

@@ -51,7 +51,7 @@ const API = (() => {
     if (col === 'arquivos' && rec.caminhoDrive) return rec.caminhoDrive;
     if (col === 'arquivos') return ['05 - Arquivos importados', ...(rec.grupo ? rec.grupo.split(' / ') : [rec.pasta || 'Outros'])];
     const ref = (await DB.get('feicoes', rec.refId)) || (await DB.get('caderneta', rec.refId));
-    if (!ref) return ['Fotos de campo'];
+    if (!ref) return ['04 - Caderneta de campo', 'Fotos sem vínculo'];
     if (ref.tipo && PASTA_TIPO[ref.tipo]) return [PASTA_TIPO[ref.tipo], ref.codigo + (ref.titulo || ref.categoria ? ' - ' + (ref.titulo || ref.categoria) : '')];
     return ['04 - Caderneta de campo', `${ref.data || ''} - ${ref.atividade || 'Anotação'}${ref.titulo ? ' - ' + ref.titulo : ''}`];
   }

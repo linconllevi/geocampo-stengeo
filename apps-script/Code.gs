@@ -18,7 +18,7 @@
  *  6. Copie a URL /exec e coloque em config.js do app.
  */
 
-var VERSAO = '1.3.1';
+var VERSAO = '1.4.0';
 var PASTA_RAIZ_NOME = 'GeoCampo StenGEO';
 var TOKEN_DIAS = 30;
 
@@ -361,6 +361,7 @@ function pastaProjeto_(p, sub) {
     pasta = pastaRaiz_().createFolder(String(p.nome));
     p.pastaId = pasta.getId();
     gravarLinha_(ABA_PROJETOS, p, p._linha);
+    try { garantirEstrutura_(pasta); } catch (e) {}
   } else if (pasta.getName() !== String(p.nome)) {
     pasta.setName(String(p.nome)); // acompanha o nome do projeto (inclusive ao renomear)
   }
@@ -452,8 +453,10 @@ function pastaCaminho_(p, caminho) {
 }
 
 var PASTA_TIPO = { Point: '01 - Pontos', LineString: '02 - Linhas', Polygon: '03 - Polígonos' };
+var ESTRUTURA = ['01 - Pontos', '02 - Linhas', '03 - Polígonos', '04 - Caderneta de campo', '05 - Arquivos importados', '06 - Relatórios'];
+function garantirEstrutura_(pasta) { ESTRUTURA.forEach(function (n) { subpasta_(pasta, n); }); return pasta; }
 function caminhoRegistro_(ref) {
-  if (!ref) return ['Fotos de campo'];
+  if (!ref) return ['04 - Caderneta de campo', 'Fotos sem vínculo'];
   if (ref.tipo && PASTA_TIPO[ref.tipo]) return [PASTA_TIPO[ref.tipo], ref.codigo + (ref.titulo || ref.categoria ? ' - ' + (ref.titulo || ref.categoria) : '')];
   return ['04 - Caderneta de campo', String(ref.data || '') + ' - ' + (ref.atividade || 'Anotação') + (ref.titulo ? ' - ' + ref.titulo : '')];
 }
@@ -490,7 +493,7 @@ function fichaTexto_(f) {
 /** Organiza as fotos do projeto em pastas por ponto/linha/polígono/dia da caderneta e grava uma ficha por feição */
 function organizarDrive_(req, u) {
   var p = obterProjeto_(req.projetoId, u);
-  var raiz = pastaProjeto_(p);
+  var raiz = garantirEstrutura_(pastaProjeto_(p));
   var regs = {};
   ['feicoes', 'caderneta'].forEach(function (c) {
     lerTabela_(COLECOES[c]).forEach(function (r) { if (r.projetoId === p.id) { var d = registroDe_(r); if (!d.excluido) regs[d.id] = d; } });
@@ -531,12 +534,13 @@ function organizarDrive_(req, u) {
   }
   // remove pastas vazias que sobraram (renomeações/exclusões)
   var removidas = 0;
+  // a estrutura 01–06 é fixa; só saem subpastas vazias e a pasta antiga "Fotos de campo" quando vazia
   ['01 - Pontos', '02 - Linhas', '03 - Polígonos', '04 - Caderneta de campo', 'Fotos de campo'].forEach(function (n) {
     var it = raiz.getFoldersByName(n);
     while (it.hasNext()) {
       var pai = it.next(), subs = pai.getFolders();
       while (subs.hasNext()) { var sf = subs.next(); if (!sf.getFiles().hasNext() && !sf.getFolders().hasNext()) { sf.setTrashed(true); removidas++; } }
-      if (!pai.getFiles().hasNext() && !pai.getFolders().hasNext()) pai.setTrashed(true);
+      if (n === 'Fotos de campo' && !pai.getFiles().hasNext() && !pai.getFolders().hasNext()) pai.setTrashed(true);
     }
   });
   return { movidas: movidas, fichas: fichas, pastasRemovidas: removidas, duplicadas: duplicadas, duplicadasRemovidas: !!req.limparDuplicadas, nomesDuplicadas: lixo, url: raiz.getUrl() };

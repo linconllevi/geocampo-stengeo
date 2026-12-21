@@ -24,6 +24,7 @@ const Relatorio = (() => {
       <label class="chk"><input type="checkbox" id="r-mapa" checked> Mapa de localização dos pontos (imagem de satélite)</label>
       <label class="chk"><input type="checkbox" id="r-crono" checked> Cronologia das atividades (caderneta)</label>
       <label class="chk"><input type="checkbox" id="r-fichas" checked> Fichas dos pontos, linhas e polígonos com fotos</label>
+      <label class="chk"><input type="checkbox" id="r-todos" checked> Incluir todos os pontos do projeto (mapa, tabela e fichas), mesmo os de outras datas</label>
       <label class="chk"><input type="checkbox" id="r-fotoscad" checked> Registro fotográfico das anotações da caderneta</label>
       <h3>Textos automáticos</h3>
       <label class="chk"><input type="checkbox" id="r-ia" checked> Usar IA para redigir a síntese e o andamento das atividades, analisando as fotos</label>
@@ -184,7 +185,7 @@ ${linhas.join('\n')}`;
   function lerOpcoes() {
     return {
       ini: $v('r-ini'), fim: $v('r-fim'), titulo: $v('r-titulo') || 'Relatório de Atividades de Campo',
-      mapa: $c('r-mapa'), crono: $c('r-crono'), fichas: $c('r-fichas'), fotoscad: $c('r-fotoscad'), ia: $c('r-ia'), legendas: $c('r-legendas'), drive: $c('r-drive')
+      mapa: $c('r-mapa'), crono: $c('r-crono'), fichas: $c('r-fichas'), fotoscad: $c('r-fotoscad'), ia: $c('r-ia'), legendas: $c('r-legendas'), drive: $c('r-drive'), todos: $c('r-todos')
     };
   }
 
@@ -195,13 +196,15 @@ ${linhas.join('\n')}`;
     const D = {
       projeto: T.projeto, usuario: T.usuario,
       caderneta: T.caderneta.filter(c => dentro(c.data)).sort((a, b) => (a.data + (a.horaInicio || '')).localeCompare(b.data + (b.horaInicio || ''))),
-      feicoes: T.feicoes.filter(f => f.geometria && dentro(diaDe(f.criadoEm))).sort((a, b) => ({ Point: 0, LineString: 1, Polygon: 2 }[a.tipo] - { Point: 0, LineString: 1, Polygon: 2 }[b.tipo]) || String(a.codigo).localeCompare(String(b.codigo), 'pt', { numeric: true }))
+      feicoes: T.feicoes.filter(f => f.geometria && (op.todos || dentro(diaDe(f.criadoEm)))).sort((a, b) => ({ Point: 0, LineString: 1, Polygon: 2 }[a.tipo] - { Point: 0, LineString: 1, Polygon: 2 }[b.tipo]) || String(a.codigo).localeCompare(String(b.codigo), 'pt', { numeric: true }))
     };
     const ids = new Set([...D.caderneta.map(c => c.id), ...D.feicoes.map(f => f.id)]);
     D.fotos = T.fotos.filter(f => ids.has(f.refId));
+    D.doPeriodo = new Set(D.feicoes.filter(f => dentro(diaDe(f.criadoEm))).map(f => f.id));
     const periodo = op.ini && op.fim ? (op.ini === op.fim ? dataBR(op.ini) : `${dataBR(op.ini)} a ${dataBR(op.fim)}`) : 'todo o projeto';
     const ordemFotos = [];
-    if (op.fichas) D.feicoes.forEach(f => D.fotos.filter(x => x.refId === f.id).sort((a, b) => String(a.dataHora).localeCompare(b.dataHora)).forEach(x => ordemFotos.push({ ft: x, ref: f })));
+    D.comFicha = D.feicoes.filter(f => !op.fichasPeriodo || D.doPeriodo.has(f.id));
+    if (op.fichas) D.comFicha.forEach(f => D.fotos.filter(x => x.refId === f.id).sort((a, b) => String(a.dataHora).localeCompare(b.dataHora)).forEach(x => ordemFotos.push({ ft: x, ref: f })));
     if (op.fotoscad) D.caderneta.forEach(c => D.fotos.filter(x => x.refId === c.id).sort((a, b) => String(a.dataHora).localeCompare(b.dataHora)).forEach(x => ordemFotos.push({ ft: x, ref: c })));
     const img = {}, leg = {};
     let iaOk = op.ia || op.legendas, iaErro = '';
@@ -254,7 +257,7 @@ async function gerarPDF() {
       margin: [14, 14, 16, 14], filename: NOME, image: { type: 'jpeg', quality: 0.9 },
       html2canvas: { scale: 2, useCORS: true, backgroundColor: '#ffffff', logging: false },
       jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
-      pagebreak: { mode: ['css', 'legacy'], before: '.ficha', avoid: ['figure', 'tr', '.dados', '.ficha-cab', '.mapa', '.assin', '.resumo', '.capa', 'h2', 'h3', '.ident'] }
+      pagebreak: { mode: ['css', 'legacy'], before: '.ficha', avoid: ['.linha-fotos', 'tr', '.dados', '.ficha-cab', '.desc', '.mapa', '.assin', '.resumo', '.capa', '.ident', '.bloco-cad h3'] }
     }).from(document.querySelector('.folha')).toPdf();
     const pdf = await w.get('pdf');
     const n = pdf.internal.getNumberOfPages();
@@ -317,11 +320,14 @@ async function baixarPDF() { status('Gerando PDF…'); const b = await gerarPDF(
   /* ---------------- HTML do relatório ---------------- */
   function figuras(lista, ctx) {
     if (!lista.length) return '';
-    return `<div class="fotos">${lista.map(ft => {
+    const fig = ft => {
       const im = ctx.img[ft.id];
       return `<figure><div class="quadro">${im ? `<img src="${im.url}">` : '<div class="sem">Foto indisponível neste aparelho</div>'}</div>
         <figcaption><b>Foto ${ctx.num[ft.id]}</b> – <span class="ed" contenteditable="true">${esc(ctx.leg[ft.id])}</span><br><small>${new Date(ft.dataHora).toLocaleString('pt-BR')}${ft.lat != null ? ' · ' + Geo.fmtCoordTxt(ft.lat, ft.lon).split(' | ')[1] : ''}</small></figcaption></figure>`;
-    }).join('')}</div>`;
+    };
+    const linhas = [];
+    for (let i = 0; i < lista.length; i += 2) linhas.push(`<div class="linha-fotos">${fig(lista[i])}${lista[i + 1] ? fig(lista[i + 1]) : '<figure class="vazia"></figure>'}</div>`);
+    return `<div class="fotos">${linhas.join('')}</div>`;
   }
 
   function html(D, op, ctx) {
@@ -329,11 +335,11 @@ async function baixarPDF() { status('Gerando PDF…'); const b = await gerarPDF(
     let sec = 0; const S = t => `<h2><span>${++sec}.</span> ${t}</h2>`;
     const linhasResumo = D.feicoes.map(f => {
       const m = Geo.medidas(f.geometria), c = m.centro, u = c ? Geo.paraUTM(c[1], c[0]) : null;
-      return `<tr><td><b>${esc(f.codigo)}</b></td><td>${ROT[f.tipo]}</td><td>${esc(f.categoria || '—')}</td><td>${esc(f.titulo || '—')}</td>
+      return `<tr><td><b>${esc(f.codigo)}</b></td><td>${ROT[f.tipo]}</td><td>${esc(f.categoria || '—')}</td><td>${esc(f.titulo || '—')}</td><td>${dataBR(f.criadoEm)}</td>
         <td class="num">${u ? u.e.toFixed(2) : ''}</td><td class="num">${u ? u.n.toFixed(2) : ''}</td><td class="num">${m.area ? Geo.fmtArea(m.area) : m.comprimento ? Geo.fmtDist(m.comprimento) : '—'}</td></tr>`;
     }).join('');
     const zona = (() => { const f = D.feicoes.find(x => Geo.medidas(x.geometria).centro); if (!f) return ''; const c = Geo.medidas(f.geometria).centro; return Geo.paraUTM(c[1], c[0]).zona; })();
-    const fichas = D.feicoes.map((f, iF) => {
+    const fichas = D.comFicha.map((f, iF) => {
       const m = Geo.medidas(f.geometria), c = m.centro, u = c ? Geo.paraUTM(c[1], c[0]) : null;
       const linhas = [
         ['Tipo', ROT[f.tipo]], ['Categoria', f.categoria || '—'],
@@ -348,7 +354,7 @@ async function baixarPDF() { status('Gerando PDF…'); const b = await gerarPDF(
       ].filter(Boolean);
       const fts = D.fotos.filter(x => x.refId === f.id).sort((a, b) => String(a.dataHora).localeCompare(b.dataHora));
       return `<section class="ficha">
-        <div class="ficha-topo">Ficha de campo ${iF + 1} de ${D.feicoes.length}</div>
+        <div class="ficha-topo">Ficha de campo ${iF + 1} de ${D.comFicha.length}</div>
         <div class="ficha-cab"><span class="cod" style="background:${App.corDe(f)};color:${txtSobre(App.corDe(f))}">${esc(f.codigo)}</span><div><b>${esc(f.titulo || f.categoria || ROT[f.tipo])}</b><small>${esc(f.categoria || '')}${f.categoria ? ' · ' : ''}${ROT[f.tipo]}</small></div></div>
         <table class="dados">${linhas.map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join('')}</table>
         <div class="desc"><h4>Descrição</h4><div class="ed" contenteditable="true">${para(f.descricao) || '<p class="mudo">Sem descrição registrada.</p>'}</div></div>
@@ -390,18 +396,19 @@ table { border-collapse: collapse; width: 100%; }
 .resumo div { background: #e8f0fb; border-radius: 6px; padding: 7px; text-align: center; } .resumo b { display: block; font-size: 15pt; color: #0b4f9c; } .resumo small { font-size: 8pt; color: #5b6b7f; }
 .mapa { break-inside: avoid; } .mapa img { width: 100%; display: block; border: 1px solid #9fb3cc; border-radius: 4px; }
 .legenda-mapa { font-size: 8.5pt; color: #5b6b7f; margin-top: 4px; }
-.ficha { border: 1px solid #c9d6e8; border-radius: 6px; padding: 10px 12px; margin: 0 0 14px; break-before: page; page-break-before: always; }
+.ficha { padding: 0; margin: 0 0 14px; break-before: page; page-break-before: always; }
 .ficha-topo { font-size: 8.5pt; color: #0b4f9c; font-weight: 700; text-transform: uppercase; letter-spacing: .5px; margin-bottom: 6px; }
 @media screen { .ficha { margin-top: 18px; } }
 .bloco-cad { break-inside: auto; } .bloco-cad h3 { margin-top: 10px; }
-.ficha-cab { display: flex; align-items: center; gap: 10px; border-bottom: 1px solid #d7e0ec; padding-bottom: 8px; margin-bottom: 8px; break-after: avoid; }
+.ficha-cab { display: flex; align-items: center; gap: 10px; border-bottom: 2.5px solid #0b4f9c; padding-bottom: 8px; margin-bottom: 8px; break-after: avoid; }
 .ficha-cab .cod { color: #fff; font-weight: 800; border-radius: 5px; padding: 6px 10px; font-size: 11pt; min-width: 64px; text-align: center; }
 .ficha-cab b { display: block; color: #083a73; font-size: 11pt; } .ficha-cab small { color: #5b6b7f; }
 .dados { break-inside: avoid; } .dados th, .dados td { border-bottom: 1px solid #e3e9f2; padding: 3px 6px; font-size: 9pt; text-align: left; vertical-align: top; }
 .dados th { width: 30%; color: #083a73; font-weight: 700; background: #f5f8fc; }
 .desc { margin-top: 6px; } .mudo { color: #8a97a8; }
-.fotos { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; margin-top: 10px; }
-figure { margin: 0; break-inside: avoid; page-break-inside: avoid; }
+.fotos { margin-top: 10px; }
+.linha-fotos { display: flex; gap: 12px; margin-bottom: 12px; break-inside: avoid; page-break-inside: avoid; }
+.linha-fotos figure { flex: 1 1 0; min-width: 0; } figure { margin: 0; }
 .quadro { width: 100%; background: #eef2f7; border: 1px solid #c9d6e8; border-radius: 4px; overflow: hidden; }
 .quadro img { width: 100%; height: auto; display: block; }
 .quadro .sem { color: #8a97a8; font-size: 9pt; height: 0; padding-top: 37.5%; padding-bottom: 37.5%; text-align: center; line-height: 0; }
@@ -425,7 +432,7 @@ figcaption { font-size: 8.8pt; margin-top: 4px; line-height: 1.35; text-align: l
   ${op.mapa && ctx.mapa ? `<div class="mapa">${S('Mapa de localização')}<img src="${ctx.mapa.url}"><div class="legenda-mapa">Figura 1 – Localização das feições levantadas (${D.feicoes.length}). Base: ${esc(ctx.mapa.base)}. Coordenadas SIRGAS 2000.</div></div>` : ''}
   ${op.crono && D.caderneta.length ? `${S('Cronologia das atividades')}<table class="tab"><thead><tr><th style="width:12%">Data</th><th style="width:11%">Horário</th><th style="width:17%">Atividade</th><th>Descrição</th><th style="width:15%">Equipe</th></tr></thead><tbody>
     ${D.caderneta.map(c => `<tr><td>${dataBR(c.data)}</td><td>${esc(c.horaInicio || '')}${c.horaFim ? '–' + esc(c.horaFim) : ''}</td><td>${esc(c.atividade)}</td><td><b>${esc(c.titulo || '')}</b>${c.titulo && c.descricao ? '<br>' : ''}<span class="ed" contenteditable="true">${esc(c.descricao || '').replace(/\n/g, '<br>')}</span>${c.clima ? `<br><small class="mudo">Clima: ${esc(c.clima)}</small>` : ''}</td><td>${esc(c.equipe || '')}</td></tr>`).join('')}</tbody></table>` : ''}
-  ${op.fichas && D.feicoes.length ? `${S('Feições levantadas')}<table class="tab"><thead><tr><th>Código</th><th>Tipo</th><th>Categoria</th><th>Identificação</th><th class="num">E (m)</th><th class="num">N (m)</th><th class="num">Medida</th></tr></thead><tbody>${linhasResumo}</tbody></table>
+  ${op.fichas && D.feicoes.length ? `${S('Feições levantadas')}<table class="tab"><thead><tr><th>Código</th><th>Tipo</th><th>Categoria</th><th>Identificação</th><th>Data</th><th class="num">E (m)</th><th class="num">N (m)</th><th class="num">Medida</th></tr></thead><tbody>${linhasResumo}</tbody></table>
     ${fichas}` : ''}
   ${op.fotoscad && fotosCad ? `${S('Registro fotográfico das atividades')}${fotosCad}` : ''}
   ${S('Considerações e próximas etapas')}<div class="ed" contenteditable="true">${para(ctx.textos.consideracoes)}</div>
